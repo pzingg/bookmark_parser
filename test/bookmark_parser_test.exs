@@ -1,8 +1,7 @@
 defmodule BookmarkParserTest do
   use ExUnit.Case
 
-  alias BookmarkParser.BookmarkFolder
-  alias BookmarkParser.BookmarkEntry
+  alias BookmarkParser.{BookmarkEntry, BookmarkFolder}
   doctest BookmarkParser
 
   @test_file "test/examples/bookmarks1.html"

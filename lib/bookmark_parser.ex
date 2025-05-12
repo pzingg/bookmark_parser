@@ -26,8 +26,6 @@ defmodule BookmarkParser do
       true
   """
 
-  alias BookmarkParser.Parser
-
   @doc """
   Parses a bookmark file and returns a tree structure of folders and entries.
 
@@ -38,6 +36,7 @@ defmodule BookmarkParser do
     - `{:ok, bookmark_folder}` on success with the parsed BookmarkFolder struct
     - `{:error, reason}` on failure with reason for the error
   """
+  @spec parse_file(Path.t()) :: {:ok, BookmarkParser.BookmarkFolder.t()} | {:error, term()}
   def parse_file(path) do
     case File.read(path) do
       {:ok, content} -> parse_string(content)
@@ -55,8 +54,9 @@ defmodule BookmarkParser do
     - `{:ok, bookmark_folder}` on success with the parsed BookmarkFolder struct
     - `{:error, reason}` on failure with reason for the error
   """
+  @spec parse_string(String.t()) :: {:ok, BookmarkParser.BookmarkFolder.t()} | {:error, term()}
   def parse_string(content) do
-    Parser.parse(content)
+    BookmarkParser.Parser.parse(content)
   end
 
   @doc """
@@ -68,22 +68,10 @@ defmodule BookmarkParser do
   ## Returns
     - List of BookmarkEntry structs
   """
+  @spec flatten(BookmarkParser.BookmarkFolder.t() | BookmarkParser.BookmarkEntry.t() | list()) ::
+          [BookmarkParser.BookmarkEntry.t()]
   def flatten(bookmark_tree) do
-    cond do
-      is_struct(bookmark_tree) && Map.has_key?(bookmark_tree, :children) ->
-        # This is a folder
-        Enum.flat_map(bookmark_tree.children, &flatten/1)
-
-      is_struct(bookmark_tree) && Map.has_key?(bookmark_tree, :href) ->
-        # This is an entry
-        [bookmark_tree]
-
-      is_list(bookmark_tree) ->
-        Enum.flat_map(bookmark_tree, &flatten/1)
-
-      true ->
-        []
-    end
+    BookmarkParser.Helper.flatten(bookmark_tree)
   end
 
   @doc """
@@ -95,6 +83,11 @@ defmodule BookmarkParser do
   ## Returns
     - Integer count of bookmark entries
   """
+  @spec count_entries(
+          BookmarkParser.BookmarkFolder.t()
+          | BookmarkParser.BookmarkEntry.t()
+          | list()
+        ) :: non_neg_integer()
   def count_entries(bookmark_tree) do
     bookmark_tree |> flatten() |> length()
   end
@@ -109,6 +102,10 @@ defmodule BookmarkParser do
   ## Returns
     - List of BookmarkEntry structs that match the predicate
   """
+  @spec filter_bookmarks(
+          BookmarkParser.BookmarkFolder.t() | BookmarkParser.BookmarkEntry.t() | list(),
+          (BookmarkParser.BookmarkEntry.t() -> boolean())
+        ) :: [BookmarkParser.BookmarkEntry.t()]
   def filter_bookmarks(bookmark_tree, predicate) do
     bookmark_tree |> flatten() |> Enum.filter(predicate)
   end
