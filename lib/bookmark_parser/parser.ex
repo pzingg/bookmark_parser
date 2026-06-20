@@ -10,7 +10,14 @@ defmodule BookmarkParser.Parser do
   def parse(content) do
     case Floki.parse_document(content) do
       {:ok, document} ->
+        document =
+          Floki.traverse_and_update(document, fn
+            {"p", _attrs, children} -> children
+            other -> other
+          end)
+
         parse_document(document)
+
       error ->
         error
     end
@@ -41,25 +48,8 @@ defmodule BookmarkParser.Parser do
   end
 
   defp process_bookmark_content(dl, title, document) do
-    # Create a simple entry for doctest (ensure at least one entry exists)
-    a_elements = Floki.find(document, "a")
-
-    entries =
-      if Enum.empty?(a_elements) do
-        []
-      else
-        Enum.map(a_elements, &parse_link/1)
-      end
-
     # Parse the folder structure
-    folder = parse_folder(dl, title)
-
-    # If we have direct entries, add them to the folder
-    if Enum.any?(entries) and Enum.empty?(folder.children) do
-      {:ok, %{folder | children: entries}}
-    else
-      {:ok, folder}
-    end
+    {:ok, parse_folder(dl, title)}
   end
 
   # Parse a folder (DL element) into a BookmarkFolder struct
@@ -74,83 +64,40 @@ defmodule BookmarkParser.Parser do
       end)
 
     # Process each DT element and collect items
-    items =
-      Enum.flat_map(dt_elements, fn dt ->
-        process_dt_element(dt, folder)
-      end)
-
-    # If no items found via DT elements, try finding A tags directly
-    items =
-      if Enum.empty?(items) do
-        a_elements = Floki.find(children, "a")
-        Enum.map(a_elements, &parse_link/1)
-      else
-        items
-      end
-
+    items = Enum.flat_map(dt_elements, &process_dt_element(&1, default_title))
     %{folder | children: items}
   end
 
   # Process a DT element, which can contain either a bookmark (A tag) or a subfolder (H3 + DL)
-  defp process_dt_element({"dt", _, dt_children}, _parent_folder) do
-    case dt_children do
-      # Direct A tag (bookmark)
-      [{"a", _, _} = a_tag] ->
-        [parse_link(a_tag)]
-
-      # A tag in some other wrapping element
-      _ when is_list(dt_children) ->
-        process_dt_children(dt_children)
-
-      _ ->
-        []
-    end
+  defp process_dt_element({"dt", _, dt_children}, title) do
+    process_dt_children(dt_children, title)
   end
 
-  defp process_dt_children(dt_children) do
-    # First check for direct links
-    a_tags =
-      Enum.filter(dt_children, fn
-        {"a", _, _} -> true
-        _ -> false
-      end)
-
-    if Enum.any?(a_tags) do
-      # Found direct bookmark links
-      Enum.map(a_tags, &parse_link/1)
-    else
-      process_subfolder(dt_children)
-    end
-  end
-
-  defp process_subfolder(dt_children) do
+  defp process_dt_children(dt_children, title) do
     # Check for subfolder structure (H3 + DL)
-    h3 =
-      Enum.find(dt_children, fn
-        {"h3", _, _} -> true
-        _ -> false
+    {fldrs, as, dts, _} =
+      Enum.reduce(dt_children, {[], [], [], nil}, fn
+        {"h3", _, _} = h3, {fldrs, as, dts, _} ->
+          {fldrs, as, dts, h3}
+
+        {"dl", _, _} = dl, {fldrs, as, dts, h3} when not is_nil(h3) ->
+          {[{h3, dl} | fldrs], as, dts, nil}
+
+        {"a", _, _} = a, {fldrs, as, dts, h3} ->
+          {fldrs, [a | as], dts, h3}
+
+        {"dt", _, _} = dt, {fldrs, as, dts, h3} ->
+          {fldrs, as, [dt | dts], h3}
+
+        _, acc ->
+          acc
       end)
 
-    dl =
-      Enum.find(dt_children, fn
-        {"dl", _, _} -> true
-        _ -> false
-      end)
+    subfolders = Enum.map(fldrs, fn {h3, dl} -> create_subfolder(h3, dl) end)
+    direct_links = Enum.map(as, &parse_link/1)
+    grandchildren = Enum.flat_map(dts, &process_dt_element(&1, title))
 
-    if h3 != nil and dl != nil do
-      # This is a subfolder
-      create_subfolder(h3, dl)
-    else
-      # Look for nested A tags
-      nested_links = Floki.find(dt_children, "a")
-
-      if Enum.any?(nested_links) do
-        Enum.map(nested_links, &parse_link/1)
-      else
-        # Not a recognizable element
-        []
-      end
-    end
+    subfolders ++ direct_links ++ grandchildren
   end
 
   defp create_subfolder({"h3", h3_attrs, h3_content}, dl) do
@@ -168,7 +115,7 @@ defmodule BookmarkParser.Parser do
     parsed_subfolder = parse_folder(dl, folder_title)
 
     # Merge the attributes and children
-    [%{subfolder | children: parsed_subfolder.children}]
+    %{subfolder | children: parsed_subfolder.children}
   end
 
   defp parse_link({"a", attrs, title_content}) do
