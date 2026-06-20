@@ -10,13 +10,19 @@ defmodule BookmarkParser.Parser do
   def parse(content) do
     case Floki.parse_document(content) do
       {:ok, document} ->
-        document =
-          Floki.traverse_and_update(document, fn
-            {"p", _attrs, children} -> children
-            other -> other
-          end)
+        Floki.traverse_and_update(document, fn
+          {tag, _attrs, children} = node ->
+            if tag not in ["title", "dt", "dl", "h1", "h3", "a"] do
+              # Removes "meta", "p", and "hr" to simplify processing
+              children
+            else
+              node
+            end
 
-        parse_document(document)
+          other ->
+            other
+        end)
+        |> parse_document()
 
       error ->
         error
@@ -36,7 +42,7 @@ defmodule BookmarkParser.Parser do
       [dl | _] ->
         # Find the title, often in an H1 tag
         title = find_title(document)
-        process_bookmark_content(dl, title, document)
+        process_bookmark_content(dl, title)
     end
   end
 
@@ -47,24 +53,33 @@ defmodule BookmarkParser.Parser do
     end
   end
 
-  defp process_bookmark_content(dl, title, document) do
+  defp process_bookmark_content(dl, title) do
     # Parse the folder structure
     {:ok, parse_folder(dl, title)}
   end
 
   # Parse a folder (DL element) into a BookmarkFolder struct
-  defp parse_folder({"dl", _attrs, children}, default_title) do
-    folder = %BookmarkFolder{title: default_title}
+  defp parse_folder({"dl", _attrs, children}, title) do
+    folder = %BookmarkFolder{title: title}
 
     # First try to find all DT elements
-    dt_elements =
-      Enum.filter(children, fn
-        {"dt", _, _} -> true
-        _ -> false
-      end)
+    items =
+      Enum.reduce(children, [], fn
+        # Process each DT element and collect items
+        {"dt", _, _} = dt, acc ->
+          dt_items = process_dt_element(dt, title) |> List.flatten()
+          [dt_items | acc]
 
-    # Process each DT element and collect items
-    items = Enum.flat_map(dt_elements, &process_dt_element(&1, default_title))
+        {tag, attrs, children}, acc ->
+          IO.puts(
+            "parse folder #{title} unexpected DL child {#{tag}, #{inspect(attrs)}, #{inspect(children)}}"
+          )
+
+          acc
+      end)
+      |> List.flatten()
+      |> Enum.reverse()
+
     %{folder | children: items}
   end
 
@@ -74,30 +89,25 @@ defmodule BookmarkParser.Parser do
   end
 
   defp process_dt_children(dt_children, title) do
-    # Check for subfolder structure (H3 + DL)
-    {fldrs, as, dts, _} =
-      Enum.reduce(dt_children, {[], [], [], nil}, fn
-        {"h3", _, _} = h3, {fldrs, as, dts, _} ->
-          {fldrs, as, dts, h3}
+    Enum.reduce(dt_children, {[], nil}, fn
+      {"h3", _, _} = h3, {acc, _} ->
+        # Accumulate for subfolder structure (H3 + DL)
+        {acc, h3}
 
-        {"dl", _, _} = dl, {fldrs, as, dts, h3} when not is_nil(h3) ->
-          {[{h3, dl} | fldrs], as, dts, nil}
+      {"dl", _, _} = dl, {acc, h3} when not is_nil(h3) ->
+        {[create_subfolder(h3, dl) | acc], nil}
 
-        {"a", _, _} = a, {fldrs, as, dts, h3} ->
-          {fldrs, [a | as], dts, h3}
+      {"a", _, _} = a, {acc, _} ->
+        {[parse_link(a) | acc], nil}
 
-        {"dt", _, _} = dt, {fldrs, as, dts, h3} ->
-          {fldrs, as, [dt | dts], h3}
+      {"dt", _, _} = dt, {acc, _} ->
+        dt_items = process_dt_element(dt, title) |> List.flatten()
+        {[dt_items | acc], nil}
 
-        _, acc ->
-          acc
-      end)
-
-    subfolders = Enum.map(fldrs, fn {h3, dl} -> create_subfolder(h3, dl) end)
-    direct_links = Enum.map(as, &parse_link/1)
-    grandchildren = Enum.flat_map(dts, &process_dt_element(&1, title))
-
-    subfolders ++ direct_links ++ grandchildren
+      _, acc ->
+        acc
+    end)
+    |> elem(0)
   end
 
   defp create_subfolder({"h3", h3_attrs, h3_content}, dl) do
